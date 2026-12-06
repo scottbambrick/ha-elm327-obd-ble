@@ -9,7 +9,9 @@ Engine running (voltage at or above the profile's running_volts, i.e. the
 alternator is charging): stay connected, re-check every RUNNING_RECHECK
 seconds and read the profile's requests every QUERY_EVERY seconds until the
 engine stops. Hearing the dongle advertise (it wakes when the car starts)
-triggers a check straight away. Values keep their last reading.
+triggers a check straight away, retried every ADVERT_RETRY_SECONDS while
+it fails (Home Assistant doesn't pass on repeated identical advertisements).
+Values keep their last reading.
 """
 
 from __future__ import annotations
@@ -23,11 +25,14 @@ import math
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
     ADVERT_DEBOUNCE,
+    ADVERT_RETRIES,
+    ADVERT_RETRY_SECONDS,
     CHECK_MINUTES,
     MAX_SESSION,
     QUERY_EVERY,
@@ -67,19 +72,41 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
         self.last_error: str | None = None
         self._task: asyncio.Task | None = None
         self._last_start: datetime | None = None
+        self._retry_unsub = None
 
     @property
     def busy(self) -> bool:
         """Whether a session is running."""
         return self._task is not None and not self._task.done()
 
-    def _start(self) -> None:
+    def _start(self, retries: int = 0) -> None:
         """Start a session in the background unless one is running."""
         if self.busy:
             return
+        self._cancel_retry()
         self._last_start = dt_util.utcnow()
         self._task = self.config_entry.async_create_background_task(
-            self.hass, self._session(), f"elm327_ble {self.name}"
+            self.hass, self._session(retries), f"elm327_ble {self.name}"
+        )
+
+    def _cancel_retry(self) -> None:
+        if self._retry_unsub:
+            self._retry_unsub()
+            self._retry_unsub = None
+
+    def _retry_later(self, retries: int) -> None:
+        """Try again shortly (a failed advertisement-triggered check)."""
+        if retries <= 0:
+            return
+
+        @callback
+        def _again(_now) -> None:
+            self._retry_unsub = None
+            self._start(retries - 1)
+
+        self._cancel_retry()
+        self._retry_unsub = async_call_later(
+            self.hass, ADVERT_RETRY_SECONDS, _again
         )
 
     @callback
@@ -91,7 +118,7 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
             (dt_util.utcnow() - self._last_start).total_seconds() < ADVERT_DEBOUNCE
         ):
             return
-        self._start()
+        self._start(ADVERT_RETRIES)
 
     async def _async_update_data(self) -> dict:
         """Scheduled check; results arrive via async_set_updated_data."""
@@ -100,6 +127,7 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
 
     async def async_shutdown(self) -> None:
         """Cancel any running session and wait for it to hang up."""
+        self._cancel_retry()
         if self.busy:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -110,7 +138,7 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
         """Merge new values in and update the entities."""
         self.async_set_updated_data({**self.data, **values})
 
-    async def _session(self) -> None:
+    async def _session(self, retries: int = 0) -> None:
         """Connect, check the voltage, read the engine while it runs."""
         device = bluetooth.async_ble_device_from_address(
             self.hass, self.address, connectable=True
@@ -118,6 +146,7 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
         if device is None:
             self.last_error = "not heard by any connectable Bluetooth adapter or proxy"
             self._push()
+            self._retry_later(retries)
             return
 
         link = ElmLink(self.name)
@@ -151,6 +180,7 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
             # Out of range, asleep, busy proxy...: not an error
             self.last_error = f"{type(err).__name__}: {err}"
             _LOGGER.debug("%s: %s", self.name, self.last_error)
+            self._retry_later(retries)
             if self.data.get("engine_running"):
                 self._push(engine_running=False)
             else:
