@@ -37,10 +37,17 @@ the dongle last answered and the last error).
   wake the car's computers) and disconnects. It never holds a connection
   while parked, so the dongle can sleep and doesn't drain the battery.
 - **Engine running** (port voltage at or above 13.2 V, i.e. the alternator
-  is charging): it stays connected, re-checks every 10 seconds and reads
-  the profile's requests every minute until the engine stops.
+  is charging): it reads the profile's requests and hangs up, then
+  reconnects for the next reading a minute later, until the engine stops.
+  It never holds a connection: a held (or stale) link stops the dongle
+  advertising, and some dongles then need unplugging to recover.
 - When the dongle is heard advertising (many wake when the car starts), it
-  checks straight away instead of waiting.
+  checks straight away instead of waiting, and retries every 10 seconds
+  if that first attempt fails.
+- While it is connecting (or about to retry), it lists the dongle in
+  `hass.data["ble_priority_devices"]`; the companion
+  [Leagend battery monitor](https://github.com/scottbambrick/ha-leagend-battery-monitor)
+  integration waits for that to clear, so the dongle gets the proxy first.
 - Readings keep their last value while the car is away or the dongle
   sleeps, and across Home Assistant restarts (*Engine running* excepted:
   it is re-checked straight away).
