@@ -139,9 +139,7 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
             self._start(retries - 1)
 
         self._cancel_retry()
-        self._retry_unsub = async_call_later(
-            self.hass, ADVERT_RETRY_SECONDS, _again
-        )
+        self._retry_unsub = async_call_later(self.hass, ADVERT_RETRY_SECONDS, _again)
 
     @callback
     def async_advertisement(self, service_info, change) -> None:
@@ -157,8 +155,7 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
     async def _async_update_data(self) -> dict:
         """Scheduled check; results arrive via async_set_updated_data."""
         recent = self._last_start is not None and (
-            (dt_util.utcnow() - self._last_start).total_seconds()
-            < QUERY_EVERY - 10
+            (dt_util.utcnow() - self._last_start).total_seconds() < QUERY_EVERY - 10
         )
         if not recent and not self._retry_unsub:
             self._start()
@@ -185,9 +182,7 @@ class ObdCoordinator(DataUpdateCoordinator[dict]):
             self.hass, self.address, connectable=True
         )
         if device is None:
-            self.last_error = (
-                "not heard by any connectable Bluetooth adapter or proxy"
-            )
+            self.last_error = "not heard by any connectable Bluetooth adapter or proxy"
             self._push()
             self._retry_later(retries)
             return
